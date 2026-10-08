@@ -93,54 +93,16 @@ a{
     align-items: center;
 }
 
-.search-bar{
-    width: 800px;
-    background: white;
-    display: flex;
-    align-items: center;
-    padding: 10px;
-    border-radius: 30px;
-    margin-bottom: 20px;
-}
-.search{
-    display: flex;
-    align-items: center;
-    flex: 1;
-    padding: 0 15px;
-    gap: 10px;
-}
-.border{
-    border-right: 1px solid #8888;
-}
+
+
 .img-top{
     z-index: 1px;
     width: 180px;
     height: 40px;
 }
-.search input{
-    border: none;
-    outline: none;
-    width: 100%;
-    font-size: 16px;
-}
-button{
-    background: #eb5935;
-    color: white;
-    border: none;
-    padding: 15px 30px;
-    border-radius: 18px;
-    cursor: pointer;
-    font-size: 16px;
-    display: flex;
-    gap: 5px;
-}
-.img_logo{
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    width: 15px;
-    height: 15px;
-}
+
+
+
 .browse{
     margin-top: 50px;
     display: flex;
@@ -157,89 +119,3 @@ button{
 .browse h2{
     font-size: 50px;
 }
-.job-container{
-    display:grid;
-    grid-template-columns:repeat(3, 1fr);
-    gap:30px;
-}
-.job{
-    width:300px;
-    height:100px;
-    background:white;
-    border-radius:22px;
-    padding:25px;
-    box-shadow:0 5px 15px rgba(0,0,0,0.08);
-    display:flex;
-    flex-direction:column;
-    
-    
-}
-.roles{
-    margin-top:100px;
-}
-.roles .grey{
-    margin-bottom:20px;
-}
-.role_text{
-    display:flex;
-    flex-direction:column;
-}
-.role_text h2{
-    font-size:50px;
-}
-.role-container{
-    display:grid;
-    grid-template-columns:repeat(3, 1fr);
-    gap:30px;
-}
-.role-box{
-    width:350px;
-    height:200px;
-    background:white;
-    border-radius:22px;
-    padding:30px;
-    box-shadow:0 5px 15px rgba(0,0,0,0.08);
-    display:flex;
-    flex-direction:column;
-    
-}
-.post{
-    margin-bottom:15px
-}
-.rolebox{
-    display:flex;
-    flex-direction:row;
-    list-style-type:none;
-    gap:20px;
-    margin-bottom:20px;
-}
-.role-header{
-    margin-bottom:15px;;
-}
-.role-work{
-    display:flex;
-    margin-bottom:15px;
-    font-size:15px;
-    color:#94979e;
-    justify-content:space-between;
-}
-.role-amt{
-    margin-bottom:15px;
-}
-.role-roundshape{
-    background-color:#d8dfe9;
-    border-radius:9999px;
-    padding:4px 10px;
-    font-size:15px;
-    font-weight:500;
-}
-.post{
-    color:#94979e;
-    font-size:15px;
-}
-.role-img{
-    display:flex;
-    justify-content:center;
-    gap:10px;
-}
-

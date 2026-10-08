@@ -1,5 +1,74 @@
 <?php
+session_start();
 include "../database/conn.php";
+include "../database/cleanup_jobs.php";
+
+if (!isset($_SESSION['admin_id'])) {
+    header("Location: logincompany.php");
+    exit();
+}
+
+// Auto-delete any jobs whose openings are 0 or deadline has passed
+cleanupExpiredAndFilledJobs($conn);
+
+// Handle Delete Job Provider
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_provider'])) {
+    $deleteId = intval($_POST['jobprovider_id'] ?? 0);
+
+    if ($deleteId <= 0) {
+        $_SESSION['admin_flash'] = ['type' => 'error', 'text' => 'Invalid job provider selected.'];
+    } else {
+        mysqli_begin_transaction($conn);
+        try {
+            $chk_stmt = mysqli_prepare($conn, "SELECT jobprovider_id, company_name FROM jobprovider WHERE jobprovider_id = ?");
+            mysqli_stmt_bind_param($chk_stmt, "i", $deleteId);
+            mysqli_stmt_execute($chk_stmt);
+            $chk_res = mysqli_stmt_get_result($chk_stmt);
+            $provider_row = mysqli_fetch_assoc($chk_res);
+            mysqli_stmt_close($chk_stmt);
+
+            if (!$provider_row) {
+                mysqli_rollback($conn);
+                $_SESSION['admin_flash'] = ['type' => 'error', 'text' => 'Job provider not found.'];
+            } else {
+                // Delete applications linked to this provider's jobs
+                $del_app_sql = "
+                    DELETE a FROM application a
+                    INNER JOIN job j ON a.job_id = j.job_id
+                    WHERE j.jobprovider_id = ?
+                ";
+                $del_app_stmt = mysqli_prepare($conn, $del_app_sql);
+                mysqli_stmt_bind_param($del_app_stmt, "i", $deleteId);
+                mysqli_stmt_execute($del_app_stmt);
+                mysqli_stmt_close($del_app_stmt);
+
+                // Delete jobs posted by this provider
+                $del_job_stmt = mysqli_prepare($conn, "DELETE FROM job WHERE jobprovider_id = ?");
+                mysqli_stmt_bind_param($del_job_stmt, "i", $deleteId);
+                mysqli_stmt_execute($del_job_stmt);
+                mysqli_stmt_close($del_job_stmt);
+
+                // Delete the job provider
+                $del_jp_stmt = mysqli_prepare($conn, "DELETE FROM jobprovider WHERE jobprovider_id = ?");
+                mysqli_stmt_bind_param($del_jp_stmt, "i", $deleteId);
+                mysqli_stmt_execute($del_jp_stmt);
+                mysqli_stmt_close($del_jp_stmt);
+
+                mysqli_commit($conn);
+                $_SESSION['admin_flash'] = ['type' => 'success', 'text' => "Job provider \"" . $provider_row['company_name'] . "\" deleted successfully."];
+            }
+        } catch (Throwable $e) {
+            mysqli_rollback($conn);
+            $_SESSION['admin_flash'] = ['type' => 'error', 'text' => 'Failed to delete job provider: ' . $e->getMessage()];
+        }
+    }
+
+    header("Location: adminprovider.php");
+    exit();
+}
+
+$admin_flash = $_SESSION['admin_flash'] ?? null;
+unset($_SESSION['admin_flash']);
 
 $selectedProvider = null;
 $providerJobs = null;
@@ -91,6 +160,14 @@ $totalProviders = mysqli_num_rows($result);
                 <a href="adminprovider.php" class="active">
                     Job Provider
                 </a>
+
+                <a href="adminjobs.php">
+                    Jobs
+                </a>
+
+                <a href="adminapplications.php">
+                    Applications
+                </a>
             </div>
 
             <a href="../pages/landing.php" class="logout">
@@ -102,6 +179,12 @@ $totalProviders = mysqli_num_rows($result);
     <!-- ================= RIGHT CONTENT ================= -->
     <div class="right">
         <div class="content-card">
+            <?php if ($admin_flash): ?>
+                <div class="alert-banner <?php echo ($admin_flash['type'] === 'success') ? 'alert-success' : 'alert-error'; ?>">
+                    <?php echo htmlspecialchars($admin_flash['text']); ?>
+                </div>
+            <?php endif; ?>
+
             <h2 class="card-title-standard">
                 All Job Providers (<?php echo $totalProviders; ?>)
             </h2>
@@ -169,9 +252,17 @@ $totalProviders = mysqli_num_rows($result);
 
                             <!-- ACTION -->
                             <td>
-                                <a href="adminprovider.php?view_id=<?php echo $providerId; ?>" class="btn-table-view">
-                                    View
-                                </a>
+                                <div class="action-buttons">
+                                    <a href="adminprovider.php?view_id=<?php echo $providerId; ?>" class="btn-table-view">
+                                        View
+                                    </a>
+                                    <form method="POST" style="display: inline;" onsubmit="return confirm('Are you sure you want to delete this job provider? All jobs posted by this company and their applications will also be deleted.');">
+                                        <input type="hidden" name="jobprovider_id" value="<?php echo $providerId; ?>">
+                                        <button type="submit" name="delete_provider" class="btn-table-delete">
+                                            Delete
+                                        </button>
+                                    </form>
+                                </div>
                             </td>
                         </tr>
                     <?php
@@ -273,18 +364,32 @@ $totalProviders = mysqli_num_rows($result);
             <?php if ($providerJobs && mysqli_num_rows($providerJobs) > 0) { ?>
                 <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 10px;">
                     <?php while ($pj = mysqli_fetch_assoc($providerJobs)) { ?>
-                        <div style="display: flex; justify-content: space-between; align-items: center; background: #f8fafc; padding: 10px 14px; border-radius: 8px; border: 1px solid #e2e8f0;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; background: #f8fafc; padding: 10px 14px; border-radius: 8px; border: 1px solid #e2e8f0;">
                             <div>
                                 <strong style="font-size: 14px; color: #1e293b;"><?php echo htmlspecialchars($pj['job_title']); ?></strong>
                                 <small style="display: block; color: #64748b; font-size: 12px; margin-top: 2px;">
                                     <?php echo htmlspecialchars($pj['job_location']); ?> | <?php echo htmlspecialchars($pj['job_type']); ?> | Rs. <?php echo number_format((float)$pj['salary'], 2); ?>
                                 </small>
                             </div>
-                            <div style="text-align: right;">
-                                <span style="display: block; font-size: 11px; color: #64748b;">Due: <?php echo htmlspecialchars($pj['due_date']); ?></span>
-                                <span style="font-size: 12px; font-weight: 600; color: #2563eb;">
-                                    <?php echo (int)($pj['app_count'] ?? 0); ?> applicants
-                                </span>
+                            <div style="display: flex; align-items: center; gap: 12px;">
+                                <div style="text-align: right;">
+                                    <span style="display: block; font-size: 11px; color: #64748b;">Due: <?php echo htmlspecialchars($pj['due_date']); ?></span>
+                                    <span style="font-size: 12px; font-weight: 600; color: #2563eb;">
+                                        <?php echo (int)($pj['app_count'] ?? 0); ?> applicants
+                                    </span>
+                                </div>
+                                <div class="action-buttons">
+                                    <a href="adminjobs.php?view_id=<?php echo (int)$pj['job_id']; ?>" class="btn-table-view" style="padding: 5px 12px; font-size: 12px; min-width: auto;">
+                                        View
+                                    </a>
+                                    <form method="POST" action="adminjobs.php" style="display: inline;" onsubmit="return confirm('Are you sure you want to delete this job? All applications for this job will also be deleted.');">
+                                        <input type="hidden" name="job_id" value="<?php echo (int)$pj['job_id']; ?>">
+                                        <input type="hidden" name="return_provider_id" value="<?php echo (int)$selectedProvider['jobprovider_id']; ?>">
+                                        <button type="submit" name="delete_job" class="btn-table-delete" style="padding: 5px 12px; font-size: 12px;">
+                                            Delete
+                                        </button>
+                                    </form>
+                                </div>
                             </div>
                         </div>
                     <?php } ?>
@@ -294,7 +399,13 @@ $totalProviders = mysqli_num_rows($result);
             <?php } ?>
         </div>
 
-        <div class="modal-footer">
+        <div class="modal-footer" style="gap: 10px;">
+            <form method="POST" style="display: inline;" onsubmit="return confirm('Are you sure you want to delete this job provider? All jobs posted by this company and their applications will also be deleted.');">
+                <input type="hidden" name="jobprovider_id" value="<?php echo (int)$selectedProvider['jobprovider_id']; ?>">
+                <button type="submit" name="delete_provider" class="btn-table-delete" style="padding: 9px 18px; font-size: 14px;">
+                    Delete Provider
+                </button>
+            </form>
             <a href="adminprovider.php" class="close-button">
                 Close
             </a>
