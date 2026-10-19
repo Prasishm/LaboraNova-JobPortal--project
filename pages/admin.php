@@ -1,5 +1,64 @@
 <?php
+session_start();
 include "../database/conn.php";
+include "../database/cleanup_jobs.php";
+
+if (!isset($_SESSION['admin_id'])) {
+    header("Location: logincompany.php");
+    exit();
+}
+
+// Auto-delete any jobs whose openings are 0 or deadline has passed
+cleanupExpiredAndFilledJobs($conn);
+
+// Handle Delete Jobseeker
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_jobseeker'])) {
+    $deleteId = intval($_POST['jobseeker_id'] ?? 0);
+
+    if ($deleteId <= 0) {
+        $_SESSION['admin_flash'] = ['type' => 'error', 'text' => 'Invalid jobseeker selected.'];
+    } else {
+        mysqli_begin_transaction($conn);
+        try {
+            $chk_stmt = mysqli_prepare($conn, "SELECT jobseeker_id, Full_name FROM jobseeker WHERE jobseeker_id = ?");
+            mysqli_stmt_bind_param($chk_stmt, "i", $deleteId);
+            mysqli_stmt_execute($chk_stmt);
+            $chk_res = mysqli_stmt_get_result($chk_stmt);
+            $seeker_row = mysqli_fetch_assoc($chk_res);
+            mysqli_stmt_close($chk_stmt);
+
+            if (!$seeker_row) {
+                mysqli_rollback($conn);
+                $_SESSION['admin_flash'] = ['type' => 'error', 'text' => 'Jobseeker not found.'];
+            } else {
+                // Delete associated applications first
+                $del_app_stmt = mysqli_prepare($conn, "DELETE FROM application WHERE jobseeker_id = ?");
+                mysqli_stmt_bind_param($del_app_stmt, "i", $deleteId);
+                mysqli_stmt_execute($del_app_stmt);
+                mysqli_stmt_close($del_app_stmt);
+
+                // Delete the jobseeker
+                $del_js_stmt = mysqli_prepare($conn, "DELETE FROM jobseeker WHERE jobseeker_id = ?");
+                mysqli_stmt_bind_param($del_js_stmt, "i", $deleteId);
+                mysqli_stmt_execute($del_js_stmt);
+                mysqli_stmt_close($del_js_stmt);
+
+                mysqli_commit($conn);
+                $_SESSION['admin_flash'] = ['type' => 'success', 'text' => "Jobseeker \"" . $seeker_row['Full_name'] . "\" deleted successfully."];
+            }
+        } catch (Throwable $e) {
+            mysqli_rollback($conn);
+            $_SESSION['admin_flash'] = ['type' => 'error', 'text' => 'Failed to delete jobseeker: ' . $e->getMessage()];
+        }
+    }
+
+    header("Location: admin.php");
+    exit();
+}
+
+$admin_flash = $_SESSION['admin_flash'] ?? null;
+unset($_SESSION['admin_flash']);
+
 $selectedJobseeker = null;
 
 if (isset($_GET['view_id'])) {
@@ -85,6 +144,14 @@ $totalJobseekers = mysqli_num_rows($result);
                 <a href="adminprovider.php">
                     Job Provider
                 </a>
+
+                <a href="adminjobs.php">
+                    Jobs
+                </a>
+
+                <a href="adminapplications.php">
+                    Applications
+                </a>
             </div>
 
             <a href="../pages/landing.php" class="logout">
@@ -95,6 +162,12 @@ $totalJobseekers = mysqli_num_rows($result);
 
     <div class="right">
         <div class="content-card">
+            <?php if ($admin_flash): ?>
+                <div class="alert-banner <?php echo ($admin_flash['type'] === 'success') ? 'alert-success' : 'alert-error'; ?>">
+                    <?php echo htmlspecialchars($admin_flash['text']); ?>
+                </div>
+            <?php endif; ?>
+
             <h2 class="card-title-standard">
                 All Jobseekers (<?php echo $totalJobseekers; ?>)
             </h2>
@@ -156,9 +229,17 @@ $totalJobseekers = mysqli_num_rows($result);
 
                                 <!-- ACTION -->
                                 <td>
-                                    <a href="admin.php?view_id=<?php echo $row['jobseeker_id']; ?>" class="btn-table-view">
-                                        View
-                                    </a>
+                                    <div class="action-buttons">
+                                        <a href="admin.php?view_id=<?php echo (int)$row['jobseeker_id']; ?>" class="btn-table-view">
+                                            View
+                                        </a>
+                                        <form method="POST" style="display: inline;" onsubmit="return confirm('Are you sure you want to delete this jobseeker? All of their applications will also be deleted.');">
+                                            <input type="hidden" name="jobseeker_id" value="<?php echo (int)$row['jobseeker_id']; ?>">
+                                            <button type="submit" name="delete_jobseeker" class="btn-table-delete">
+                                                Delete
+                                            </button>
+                                        </form>
+                                    </div>
                                 </td>
                             </tr>
                     <?php
@@ -312,7 +393,13 @@ $totalJobseekers = mysqli_num_rows($result);
             <?php } ?>
         </div>
 
-        <div class="modal-footer">
+        <div class="modal-footer" style="gap: 10px;">
+            <form method="POST" style="display: inline;" onsubmit="return confirm('Are you sure you want to delete this jobseeker? All of their applications will also be deleted.');">
+                <input type="hidden" name="jobseeker_id" value="<?php echo (int)$selectedJobseeker['jobseeker_id']; ?>">
+                <button type="submit" name="delete_jobseeker" class="btn-table-delete" style="padding: 9px 18px; font-size: 14px;">
+                    Delete Jobseeker
+                </button>
+            </form>
             <a href="admin.php" class="close-button">
                 Close
             </a>

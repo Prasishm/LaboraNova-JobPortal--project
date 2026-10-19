@@ -3,6 +3,7 @@
 session_start();
 
 include "../database/conn.php";
+include "../database/cleanup_jobs.php";
 
 
 /* CHECK JOB PROVIDER LOGIN*/
@@ -26,25 +27,134 @@ $company_name = $_SESSION['company_name'] ?? '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
-    $application_id = $_POST['application_id'];
-    $status = $_POST['status'];
+    $application_id = intval($_POST['application_id'] ?? 0);
+    $status = $_POST['status'] ?? '';
 
-    if ($status == "Approved" || $status == "Declined") {
+    if ($application_id > 0 && ($status === "Approved" || $status === "Declined")) {
 
-        $sql = "UPDATE application
-                SET app_status = ?
-                WHERE Application_id = ?";
+        mysqli_begin_transaction($conn);
 
-        $stmt = $conn->prepare($sql);
-        $stmt->bind_param("si", $status, $application_id);
-        $stmt->execute();
+        try {
+            // Verify this application belongs to the logged-in provider and lock the rows
+            $check_sql = "
+                SELECT a.Application_id, a.job_id, a.app_status, j.no_of_opening, j.job_title, j.due_date
+                FROM application a
+                INNER JOIN job j ON a.job_id = j.job_id
+                INNER JOIN jobprovider jp ON j.jobprovider_id = jp.jobprovider_id
+                WHERE a.Application_id = ? AND jp.company_name = ?
+                FOR UPDATE
+            ";
+            $check_stmt = $conn->prepare($check_sql);
+            $check_stmt->bind_param("is", $application_id, $company_name);
+            $check_stmt->execute();
+            $check_res = $check_stmt->get_result();
+            $app_row = $check_res->fetch_assoc();
+            $check_stmt->close();
 
-        $stmt->close();
+            if (!$app_row) {
+                mysqli_rollback($conn);
+                $_SESSION['app_flash'] = ['type' => 'error', 'text' => 'Application not found or access denied.'];
+            } elseif ($app_row['app_status'] !== 'Pending') {
+                mysqli_rollback($conn);
+                $_SESSION['app_flash'] = ['type' => 'error', 'text' => 'This application has already been processed.'];
+            } elseif ($status === 'Approved') {
+                $job_id = (int)$app_row['job_id'];
+                $job_title = $app_row['job_title'];
+                $job_due_date = $app_row['due_date'];
+                $available = (int)$app_row['no_of_opening'];
+                $today = date('Y-m-d');
+
+                if ($job_due_date < $today || $available <= 0) {
+                    // Job is expired or already filled: remove applications and job
+                    $del_apps_stmt = $conn->prepare("DELETE FROM application WHERE job_id = ?");
+                    $del_apps_stmt->bind_param("i", $job_id);
+                    $del_apps_stmt->execute();
+                    $del_apps_stmt->close();
+
+                    $del_job_stmt = $conn->prepare("DELETE FROM job WHERE job_id = ?");
+                    $del_job_stmt->bind_param("i", $job_id);
+                    $del_job_stmt->execute();
+                    $del_job_stmt->close();
+
+                    mysqli_commit($conn);
+                    $reason = ($job_due_date < $today)
+                        ? "its deadline has passed"
+                        : "no openings remained";
+                    $_SESSION['app_flash'] = ['type' => 'error', 'text' => "Cannot approve: {$reason}. The job posting \"{$job_title}\" has been automatically deleted."];
+                } else {
+                    // 1. Reduce job availability by 1 (guarded with no_of_opening > 0)
+                    $dec_sql = "UPDATE job SET no_of_opening = no_of_opening - 1 WHERE job_id = ? AND no_of_opening > 0";
+                    $dec_stmt = $conn->prepare($dec_sql);
+                    $dec_stmt->bind_param("i", $job_id);
+                    $dec_stmt->execute();
+                    $dec_affected = $dec_stmt->affected_rows;
+                    $dec_stmt->close();
+
+                    if ($dec_affected !== 1) {
+                        mysqli_rollback($conn);
+                        $_SESSION['app_flash'] = ['type' => 'error', 'text' => 'Cannot approve this application: no openings remaining for this job.'];
+                    } else {
+                        // 2. Mark application as Approved
+                        $upd_sql = "UPDATE application SET app_status = 'Approved' WHERE Application_id = ? AND app_status = 'Pending'";
+                        $upd_stmt = $conn->prepare($upd_sql);
+                        $upd_stmt->bind_param("i", $application_id);
+                        $upd_stmt->execute();
+                        $upd_affected = $upd_stmt->affected_rows;
+                        $upd_stmt->close();
+
+                        if ($upd_affected !== 1) {
+                            mysqli_rollback($conn);
+                            $_SESSION['app_flash'] = ['type' => 'error', 'text' => 'Failed to update application status.'];
+                        } else {
+                            $remaining = $available - 1;
+
+                            if ($remaining <= 0) {
+                                // 3. No openings left: delete referencing applications and the job posting itself
+                                $del_apps_stmt = $conn->prepare("DELETE FROM application WHERE job_id = ?");
+                                $del_apps_stmt->bind_param("i", $job_id);
+                                $del_apps_stmt->execute();
+                                $del_apps_stmt->close();
+
+                                $del_job_stmt = $conn->prepare("DELETE FROM job WHERE job_id = ?");
+                                $del_job_stmt->bind_param("i", $job_id);
+                                $del_job_stmt->execute();
+                                $del_job_stmt->close();
+
+                                mysqli_commit($conn);
+                                $_SESSION['app_flash'] = ['type' => 'success', 'text' => "Application approved! All openings are now filled, so the job posting \"{$job_title}\" has been automatically deleted."];
+                            } else {
+                                mysqli_commit($conn);
+                                $_SESSION['app_flash'] = ['type' => 'success', 'text' => "Application approved! Remaining openings for \"{$job_title}\": {$remaining}."];
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Decline application (do not change job availability)
+                $upd_sql = "UPDATE application SET app_status = 'Declined' WHERE Application_id = ? AND app_status = 'Pending'";
+                $upd_stmt = $conn->prepare($upd_sql);
+                $upd_stmt->bind_param("i", $application_id);
+                $upd_stmt->execute();
+                $upd_stmt->close();
+
+                mysqli_commit($conn);
+                $_SESSION['app_flash'] = ['type' => 'success', 'text' => 'Application declined.'];
+            }
+        } catch (Throwable $e) {
+            mysqli_rollback($conn);
+            $_SESSION['app_flash'] = ['type' => 'error', 'text' => 'Error processing application: ' . $e->getMessage()];
+        }
 
         header("Location: providerapplication.php");
         exit();
     }
 }
+
+$app_flash = $_SESSION['app_flash'] ?? null;
+unset($_SESSION['app_flash']);
+
+// Auto-delete any jobs whose openings are 0 or deadline has passed
+cleanupExpiredAndFilledJobs($conn);
 
 
 /* VIEW JOB SEEKER INFORMATION */
@@ -266,6 +376,11 @@ $result->data_seek(0);
 
             <div class="application-card">
 
+                <?php if ($app_flash): ?>
+                    <div style="margin: 0 0 16px 0; padding: 12px 16px; border-radius: 8px; font-size: 14px; font-weight: 500; <?php echo ($app_flash['type'] === 'success') ? 'background:#dcfce7; color:#166534; border:1px solid #bbf7d0;' : 'background:#fee2e2; color:#991b1b; border:1px solid #fecaca;'; ?>">
+                        <?php echo htmlspecialchars($app_flash['text']); ?>
+                    </div>
+                <?php endif; ?>
 
                 <!-- HEADER -->
 

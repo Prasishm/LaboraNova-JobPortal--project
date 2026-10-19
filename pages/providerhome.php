@@ -1,6 +1,10 @@
 <?php 
 session_start();
 include "../database/conn.php";
+include "../database/cleanup_jobs.php";
+
+// Auto-delete any jobs whose openings are 0 or deadline has passed
+cleanupExpiredAndFilledJobs($conn);
 
 // Check if job provider is logged in
 if (!isset($_SESSION['company_name']) && !isset($_SESSION['jobprovider_id'])) {
@@ -22,6 +26,82 @@ if (!$jobprovider_id && !empty($company_name)) {
         $_SESSION['jobprovider_id'] = $jobprovider_id;
     }
 }
+
+// Handle Delete Job
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_job']) && $jobprovider_id) {
+    $job_id = intval($_POST['job_id'] ?? 0);
+
+    if ($job_id <= 0) {
+        $_SESSION['provider_flash'] = ['type' => 'error', 'text' => 'Invalid job selected for deletion.'];
+    } else {
+        mysqli_begin_transaction($conn);
+        try {
+            $own_sql = "SELECT job_id, job_title FROM job WHERE job_id = ? AND jobprovider_id = ?";
+            $own_stmt = mysqli_prepare($conn, $own_sql);
+            mysqli_stmt_bind_param($own_stmt, "ii", $job_id, $jobprovider_id);
+            mysqli_stmt_execute($own_stmt);
+            $own_res = mysqli_stmt_get_result($own_stmt);
+            $job_to_delete = mysqli_fetch_assoc($own_res);
+            mysqli_stmt_close($own_stmt);
+
+            if (!$job_to_delete) {
+                mysqli_rollback($conn);
+                $_SESSION['provider_flash'] = ['type' => 'error', 'text' => 'Job not found or access denied.'];
+            } else {
+                // Delete associated applications first to satisfy foreign key constraints
+                $del_app_sql = "DELETE FROM application WHERE job_id = ?";
+                $del_app_stmt = mysqli_prepare($conn, $del_app_sql);
+                mysqli_stmt_bind_param($del_app_stmt, "i", $job_id);
+                mysqli_stmt_execute($del_app_stmt);
+                mysqli_stmt_close($del_app_stmt);
+
+                // Delete the job posting
+                $del_job_sql = "DELETE FROM job WHERE job_id = ? AND jobprovider_id = ?";
+                $del_job_stmt = mysqli_prepare($conn, $del_job_sql);
+                mysqli_stmt_bind_param($del_job_stmt, "ii", $job_id, $jobprovider_id);
+                mysqli_stmt_execute($del_job_stmt);
+                mysqli_stmt_close($del_job_stmt);
+
+                mysqli_commit($conn);
+                $_SESSION['provider_flash'] = ['type' => 'success', 'text' => "Job \"" . $job_to_delete['job_title'] . "\" deleted successfully."];
+            }
+        } catch (Throwable $e) {
+            mysqli_rollback($conn);
+            $_SESSION['provider_flash'] = ['type' => 'error', 'text' => 'Failed to delete job: ' . $e->getMessage()];
+        }
+    }
+
+    header("Location: providerhome.php");
+    exit();
+}
+
+// Handle Increase Job Openings
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['increase_openings']) && $jobprovider_id) {
+    $job_id = intval($_POST['job_id'] ?? 0);
+    $add_openings = intval($_POST['add_openings'] ?? 0);
+
+    if ($job_id <= 0 || $add_openings < 1) {
+        $_SESSION['provider_flash'] = ['type' => 'error', 'text' => 'Please enter a valid number of openings to add (at least 1).'];
+    } else {
+        $inc_sql = "UPDATE job SET no_of_opening = no_of_opening + ? WHERE job_id = ? AND jobprovider_id = ?";
+        $inc_stmt = mysqli_prepare($conn, $inc_sql);
+        mysqli_stmt_bind_param($inc_stmt, "iii", $add_openings, $job_id, $jobprovider_id);
+        mysqli_stmt_execute($inc_stmt);
+
+        if (mysqli_stmt_affected_rows($inc_stmt) === 1) {
+            $_SESSION['provider_flash'] = ['type' => 'success', 'text' => "Added {$add_openings} opening(s) successfully."];
+        } else {
+            $_SESSION['provider_flash'] = ['type' => 'error', 'text' => 'Job not found or access denied.'];
+        }
+        mysqli_stmt_close($inc_stmt);
+    }
+
+    header("Location: providerhome.php");
+    exit();
+}
+
+$provider_flash = $_SESSION['provider_flash'] ?? null;
+unset($_SESSION['provider_flash']);
 
 // Handle Employee Details View Modal
 $selectedEmployee = null;
@@ -226,6 +306,11 @@ if ($a_row = mysqli_fetch_assoc($a_res)) {
 
         <!-- RECENT JOBS POSTINGS -->
         <div class="content-card" style="margin-bottom: 30px;">
+            <?php if ($provider_flash): ?>
+                <div style="margin: 0 0 16px 0; padding: 12px 16px; border-radius: 8px; font-size: 14px; font-weight: 500; <?php echo ($provider_flash['type'] === 'success') ? 'background:#dcfce7; color:#166534; border:1px solid #bbf7d0;' : 'background:#fee2e2; color:#991b1b; border:1px solid #fecaca;'; ?>">
+                    <?php echo htmlspecialchars($provider_flash['text']); ?>
+                </div>
+            <?php endif; ?>
             <div class="card-header">
                 <div>
                     <h2>Recent Job Postings</h2>
@@ -280,6 +365,23 @@ if ($a_row = mysqli_fetch_assoc($a_res)) {
                                     <small style="display: block; color: #8993a0; font-size: 12px; margin-top: 2px;">
                                         Openings: <?php echo htmlspecialchars($job['no_of_opening']); ?>
                                     </small>
+                                    <form method="POST" style="display: flex; align-items: center; gap: 6px; margin-top: 6px;">
+                                        <input type="hidden" name="job_id" value="<?php echo (int)$job['job_id']; ?>">
+                                        <input
+                                            type="number"
+                                            name="add_openings"
+                                            value="1"
+                                            min="1"
+                                            required
+                                            style="width: 56px; padding: 4px 6px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px;"
+                                            title="Number of openings to add">
+                                        <button
+                                            type="submit"
+                                            name="increase_openings"
+                                            style="padding: 4px 10px; border: none; border-radius: 6px; background: #f15a3a; color: #fff; font-size: 12px; font-weight: 600; cursor: pointer;">
+                                            + Add
+                                        </button>
+                                    </form>
                                 </td>
 
                                 <td>
@@ -305,9 +407,20 @@ if ($a_row = mysqli_fetch_assoc($a_res)) {
                                 </td>
 
                                 <td>
-                                    <a href="providerapplication.php" class="btn-view-app">
-                                        View Applications
-                                    </a>
+                                    <div class="action-group">
+                                        <a href="providerapplication.php" class="btn-view-app">
+                                            Applications
+                                        </a>
+                                        <a href="providereditjob.php?job_id=<?php echo (int)$job['job_id']; ?>" class="btn-edit-job">
+                                            Edit
+                                        </a>
+                                        <form method="POST" style="display: inline;" onsubmit="return confirm('Are you sure you want to delete this job? All applications for this job will also be deleted.');">
+                                            <input type="hidden" name="job_id" value="<?php echo (int)$job['job_id']; ?>">
+                                            <button type="submit" name="delete_job" class="btn-delete-job">
+                                                Delete
+                                            </button>
+                                        </form>
+                                    </div>
                                 </td>
                             </tr>
                         <?php 
