@@ -238,7 +238,7 @@ if ($a_row = mysqli_fetch_assoc($a_res)) {
                     <span>Applications</span>
                 </a>
 
-                <a href="providereditprofile.php" class="nav-item">
+                <a href="../pages/providereditprofile.php" class="nav-item">
                     <span>Edit Profile</span>
                 </a>
             </nav>
