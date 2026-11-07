@@ -19,16 +19,26 @@ body {
 }
 
 
+.left {
+    width: 280px;
+    min-height: 100vh;
+    flex-shrink: 0;
+}
+
 .sidebar {
     width: 280px;
-    height: 100%;
+    height: 100vh;
     background: #ffffff;
     border-right: 1px solid #e5e1df;
     padding: 20px;
     display: flex;
     flex-direction: column;
-    position: relative;
-    overflow: hidden;
+    justify-content: space-between;
+    position: fixed;
+    top: 0;
+    left: 0;
+    overflow-y: auto;
+    z-index: 100;
 }
 
 .navigation {
@@ -131,8 +141,14 @@ a {
     font-size: 15px;
 }
 
+.logout a {
+    color: black;
+}
+
 
 .right {
+    flex: 1;
+    min-width: 0;
     width: calc(100% - 280px);
     min-height: 100vh;
     padding: 35px 45px;
