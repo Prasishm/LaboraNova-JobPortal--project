@@ -3,6 +3,10 @@
 session_start();
 
 include "../database/conn.php";
+include "../database/cleanup_jobs.php";
+
+// Auto-delete any jobs whose openings are 0 or deadline has passed
+cleanupExpiredAndFilledJobs($conn);
 
 
 // =====================================
@@ -38,7 +42,9 @@ if (
 
     $sql = "
         SELECT
-            jobprovider.company_name
+            jobprovider.company_name,
+            job.no_of_opening,
+            job.due_date
         FROM job
         INNER JOIN jobprovider
             ON job.jobprovider_id =
@@ -93,113 +99,137 @@ if (
 
     $company_name =
         $job['company_name'];
+    $today = date('Y-m-d');
 
 
-    // Check duplicate application
+    // Check if deadline has passed or no openings are left
+    if ($job['due_date'] < $today) {
 
-    $check_sql = "
-        SELECT Application_id
-        FROM application
-        WHERE jobseeker_id = ?
-        AND job_id = ?
-    ";
+        $message = "The application deadline for this job has passed.";
 
+    } elseif ((int)$job['no_of_opening'] <= 0) {
 
-    $check_stmt =
-        mysqli_prepare(
-            $conn,
-            $check_sql
-        );
+        $message = "Sorry, all openings for this job have already been filled.";
 
-
-    mysqli_stmt_bind_param(
-        $check_stmt,
-        "ii",
-        $jobseeker_id,
-        $job_id
-    );
-
-
-    mysqli_stmt_execute(
-        $check_stmt
-    );
-
-
-    $check_result =
-        mysqli_stmt_get_result(
-            $check_stmt
-        );
-
-
-    if (
-        mysqli_num_rows(
-            $check_result
-        ) > 0
-    ) {
-
-        $message =
-            "You have already applied for this job.";
     } else {
 
-        $insert_sql = "
-            INSERT INTO application
-            (
-                company_name,
-                jobseeker_id,
-                job_id,
-                application_date
-            )
-            VALUES
-            (?, ?, ?, CURDATE())
+        // Check duplicate application
+
+        $check_sql = "
+            SELECT Application_id
+            FROM application
+            WHERE jobseeker_id = ?
+            AND job_id = ?
         ";
 
 
-        $insert_stmt =
+        $check_stmt =
             mysqli_prepare(
                 $conn,
-                $insert_sql
+                $check_sql
             );
 
 
         mysqli_stmt_bind_param(
-            $insert_stmt,
-            "sii",
-            $company_name,
+            $check_stmt,
+            "ii",
             $jobseeker_id,
             $job_id
         );
 
 
+        mysqli_stmt_execute(
+            $check_stmt
+        );
+
+
+        $check_result =
+            mysqli_stmt_get_result(
+                $check_stmt
+            );
+
+
         if (
-            mysqli_stmt_execute(
-                $insert_stmt
-            )
+            mysqli_num_rows(
+                $check_result
+            ) > 0
         ) {
 
             $message =
-                "Application submitted successfully.";
+                "You have already applied for this job.";
         } else {
 
-            $message =
-                "Failed to submit application.";
+            $insert_sql = "
+                INSERT INTO application
+                (
+                    company_name,
+                    jobseeker_id,
+                    job_id,
+                    application_date
+                )
+                VALUES
+                (?, ?, ?, CURDATE())
+            ";
+
+
+            $insert_stmt =
+                mysqli_prepare(
+                    $conn,
+                    $insert_sql
+                );
+
+
+            mysqli_stmt_bind_param(
+                $insert_stmt,
+                "sii",
+                $company_name,
+                $jobseeker_id,
+                $job_id
+            );
+
+
+            if (
+                mysqli_stmt_execute(
+                    $insert_stmt
+                )
+            ) {
+
+                $message =
+                    "Application submitted successfully.";
+            } else {
+
+                $message =
+                    "Failed to submit application.";
+            }
         }
     }
 }
 
 
 // =====================================
-// GET ALL JOBS
+// GET ALL JOBS (EXCLUDE ALREADY APPLIED)
 // =====================================
 
-$sql =
-    "SELECT * FROM job ORDER BY job_id DESC";
+$sql = "
+    SELECT j.*
+    FROM job j
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM application a
+        WHERE a.job_id = j.job_id
+          AND a.jobseeker_id = ?
+    )
+    ORDER BY j.job_id DESC
+";
 
+$jobs_stmt = mysqli_prepare($conn, $sql);
+if (!$jobs_stmt) {
+    die("Prepare failed: " . mysqli_error($conn));
+}
 
-$result =
-    mysqli_query(
-        $conn,
-        $sql
-    );
+mysqli_stmt_bind_param($jobs_stmt, "i", $jobseeker_id);
+mysqli_stmt_execute($jobs_stmt);
+$result = mysqli_stmt_get_result($jobs_stmt);
 
 ?>
 
@@ -226,58 +256,41 @@ $result =
         <div class="left">
 
             <aside class="sidebar">
-                <div style="
-    position: fixed;
-    top: 0;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    height: 100%;
-">
-                    <div>
-
-                        <div class="logo">
-
-                            <span><img src="../assets/lavoranovaaa.png" alt=""></span>
-                        </div>
-
-                        <nav class="navigation">
-
-                            <a href="../pages/seekerdashboardhome.php" class="nav-item active">
-
-                                <span>Home</span>
-                            </a>
-
-                            <a href="../pages/seekerdashboardbrowsejob.php" class="nav-item">
-
-                                <span>Browse Job</span>
-                            </a>
-                            <a href="../pages/seekernotificaion.php" class="nav-item ">
-
-                                <span>Notifications</span>
-                            </a>
-
-
-                        </nav>
-
-                    </div>
-                    <div class="sidebar-bottom">
-
-                        <div class="provider-small">
-
-
-                            <div>
-                                <strong><?php echo $_SESSION['Full_name'] ?></strong>
-                                <small>Employee</small>
-                            </div>
-
-                        </div>
-
-                        <div class="logout"><a href="loginseeker.php">Log out</a>
-                        </div>
-
+                <div>
+                    <div class="logo">
+                        <span><img src="../assets/lavoranovaaa.png" alt="LaboraNova"></span>
                     </div>
 
+                    <nav class="navigation">
+                        <a href="seekerdashboardhome.php" class="nav-item">
+                            <span>Home</span>
+                        </a>
+
+                        <a href="seekerdashboardbrowsejob.php" class="nav-item active">
+                            <span>Browse Jobs</span>
+                        </a>
+
+                        <a href="seekernotificaion.php" class="nav-item">
+                            <span>Notifications</span>
+                        </a>
+
+                        <a href="editprofile.php" class="nav-item">
+                            <span>Edit Profile</span>
+                        </a>
+                    </nav>
+                </div>
+
+                <div class="sidebar-bottom">
+                    <div class="provider-small">
+                        <div>
+                            <strong><?php echo htmlspecialchars($_SESSION['Full_name'] ?? 'Job Seeker'); ?></strong>
+                            <small>Job Seeker</small>
+                        </div>
+                    </div>
+
+                    <div class="logout">
+                        <a href="loginseeker.php">Log out</a>
+                    </div>
                 </div>
             </aside>
 
@@ -303,52 +316,13 @@ $result =
 
                 </div>
 
-
-                <!-- SEARCH BAR -->
-                <div class="search-bar">
-
-                    <div class="search">
-
-                        <img
-                            src="../assets/search.svg"
-                            alt=""
-                            class="img_logo">
-
-                        <input
-                            type="text"
-                            name="jobsearch"
-                            placeholder="Job title, Company">
-
+                <?php if (!empty($message)): ?>
+                    <div style="margin: 12px 0; padding: 12px 16px; border-radius: 8px; background: #fff4f1; color: #9a3412; border: 1px solid #fdba74; font-weight: 500;">
+                        <?php echo htmlspecialchars($message); ?>
                     </div>
+                <?php endif; ?>
 
 
-                    <div class="search">
-
-                        <img
-                            src="../assets/map-pin.svg"
-                            alt=""
-                            class="img_logo">
-
-                        <input
-                            type="text"
-                            name="location"
-                            placeholder="Location or Remote">
-
-                    </div>
-
-
-                    <button type="button">
-
-                        Search
-
-                        <img
-                            src="../assets/arrow-narrow-right.svg"
-                            class="img_logo"
-                            alt="">
-
-                    </button>
-
-                </div>
 
 
                 <!-- JOB LIST -->
@@ -600,21 +574,43 @@ $result =
                                     </div>
 
 
-                                    <form method="POST">
-
-                                        <input
-                                            type="hidden"
-                                            name="job_id"
-                                            value="<?php echo $row['job_id']; ?>">
-
+                                    <?php
+                                        $isFilled = ((int)$row['no_of_opening'] <= 0);
+                                        $isExpired = ($row['due_date'] < date('Y-m-d'));
+                                    ?>
+                                    <?php if ($isFilled): ?>
                                         <button
-                                            type="submit"
-                                            name="apply_job"
-                                            class="modal-apply-btn">
-                                            Apply for this Job
+                                            type="button"
+                                            class="modal-apply-btn"
+                                            disabled
+                                            style="opacity: 0.6; cursor: not-allowed;">
+                                            No Openings Left
                                         </button>
+                                    <?php elseif ($isExpired): ?>
+                                        <button
+                                            type="button"
+                                            class="modal-apply-btn"
+                                            disabled
+                                            style="opacity: 0.6; cursor: not-allowed;">
+                                            Deadline Passed
+                                        </button>
+                                    <?php else: ?>
+                                        <form method="POST">
 
-                                    </form>
+                                            <input
+                                                type="hidden"
+                                                name="job_id"
+                                                value="<?php echo $row['job_id']; ?>">
+
+                                            <button
+                                                type="submit"
+                                                name="apply_job"
+                                                class="modal-apply-btn">
+                                                Apply for this Job
+                                            </button>
+
+                                        </form>
+                                    <?php endif; ?>
                                 </div>
 
                             </div>

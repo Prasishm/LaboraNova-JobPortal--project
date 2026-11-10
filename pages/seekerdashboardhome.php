@@ -1,6 +1,10 @@
 <?php
 session_start();
 include "../database/conn.php";
+include "../database/cleanup_jobs.php";
+
+// Auto-delete any jobs whose openings are 0 or deadline has passed
+cleanupExpiredAndFilledJobs($conn);
 
 // Check if jobseeker is logged in
 if (!isset($_SESSION['jobseeker_id'])) {
@@ -57,50 +61,40 @@ $result = mysqli_query($conn, $sql);
     <div class="main">
         <div class="left">
             <aside class="sidebar">
-                <div style="
-                    position: fixed;
-                    top: 0;
-                    display: flex;
-                    flex-direction: column;
-                    justify-content: space-between;
-                    height: 100%;
-                    width: 240px;
-                ">
-                    <div>
-                        <div class="logo">
-                            <span><img src="../assets/lavoranovaaa.png" alt="LaboraNova"></span>
-                        </div>
-
-                        <nav class="navigation">
-                            <a href="seekerdashboardhome.php" class="nav-item active">
-                                <span>Home</span>
-                            </a>
-
-                            <a href="seekerdashboardbrowsejob.php" class="nav-item">
-                                <span>Browse Jobs</span>
-                            </a>
-
-                            <a href="seekernotificaion.php" class="nav-item">
-                                <span>Notifications</span>
-                            </a>
-
-                            <a href="editprofile.php" class="nav-item">
-                                <span>Edit Profile</span>
-                            </a>
-                        </nav>
+                <div>
+                    <div class="logo">
+                        <span><img src="../assets/lavoranovaaa.png" alt="LaboraNova"></span>
                     </div>
 
-                    <div class="sidebar-bottom">
-                        <div class="provider-small">
-                            <div>
-                                <strong><?php echo htmlspecialchars($seekerName); ?></strong>
-                                <small>Job Seeker</small>
-                            </div>
-                        </div>
+                    <nav class="navigation">
+                        <a href="seekerdashboardhome.php" class="nav-item active">
+                            <span>Home</span>
+                        </a>
 
-                        <div class="logout">
-                            <a href="loginseeker.php">Log out</a>
+                        <a href="seekerdashboardbrowsejob.php" class="nav-item">
+                            <span>Browse Jobs</span>
+                        </a>
+
+                        <a href="seekernotificaion.php" class="nav-item">
+                            <span>Notifications</span>
+                        </a>
+
+                        <a href="editprofile.php" class="nav-item">
+                            <span>Edit Profile</span>
+                        </a>
+                    </nav>
+                </div>
+
+                <div class="sidebar-bottom">
+                    <div class="provider-small">
+                        <div>
+                            <strong><?php echo htmlspecialchars($seekerName); ?></strong>
+                            <small>Job Seeker</small>
                         </div>
+                    </div>
+
+                    <div class="logout">
+                        <a href="loginseeker.php">Log out</a>
                     </div>
                 </div>
             </aside>
