@@ -1,130 +1,108 @@
 <?php
-
+session_start();
 include "../database/conn.php";
+require_once "../config/mailer.php";
 
 if (isset($_POST['submit'])) {
     // Full Name
-    $fullname = $_POST['username'];
+    $fullname = trim($_POST['username'] ?? '');
 
     // Email
-    $email = $_POST['mail'];
+    $email = trim($_POST['mail'] ?? '');
 
-    // Password
-    $password = $_POST['password'];
+    // Raw Password
+    $rawPassword = $_POST['password'] ?? '';
 
-if (strlen($password) < 6) {
-
-    echo "<script>
-            alert('Password must be at least 6 characters.');
-            window.history.back();
-        </script>";
-    exit();
-
-}
-$password = password_hash($password, PASSWORD_DEFAULT);
     // Date of Birth
-    $date = $_POST['date'];
+    $date = trim($_POST['date'] ?? '');
 
     // Phone Number
-    $phone = $_POST['phone'];
+    $phone = trim($_POST['phone'] ?? '');
 
     // Gender
-    $gender = $_POST['gender'] ?? "";
+    $gender = trim($_POST['gender'] ?? '');
 
     // Address
-    $address = $_POST['address'];
+    $address = trim($_POST['address'] ?? '');
 
-    // Resume Upload
+    // Resume & Citizenship defaults
     $resume = "";
-
-
-    // Citizenship Upload
     $citizenship = "";
 
+    // Validation
     if (empty($fullname)) {
-
         echo "<script>
                 alert('Please enter your full name.');
                 window.history.back();
             </script>";
         exit();
-
-    } 
-   elseif (empty($email)) {
-
-    echo "<script>
-            alert('Please enter your email.');
-            window.history.back();
-          </script>";
-    exit();
-
-} elseif (!str_ends_with(strtolower($email), '@gmail.com')) {
-
-    echo "<script>
-            alert('Please enter a valid Gmail address (example@gmail.com).');
-            window.history.back();
-          </script>";
-    exit();
-}
-
-     elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-
+    } elseif (empty($email)) {
+        echo "<script>
+                alert('Please enter your email.');
+                window.history.back();
+            </script>";
+        exit();
+    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
         echo "<script>
                 alert('Please enter a valid email address.');
                 window.history.back();
             </script>";
         exit();
-
-    } elseif (empty($password)) {
-
+    } elseif (!str_ends_with(strtolower($email), '@gmail.com')) {
+        echo "<script>
+                alert('Please enter a valid Gmail address (example@gmail.com).');
+                window.history.back();
+            </script>";
+        exit();
+    } elseif (empty($rawPassword)) {
         echo "<script>
                 alert('Please enter your password.');
                 window.history.back();
             </script>";
         exit();
-
-    } elseif (strlen($password) < 6) {
-
+    } elseif (strlen($rawPassword) < 6) {
         echo "<script>
                 alert('Password must be at least 6 characters.');
                 window.history.back();
             </script>";
         exit();
-
     } elseif (empty($date)) {
-
         echo "<script>
                 alert('Please select your date of birth.');
                 window.history.back();
             </script>";
         exit();
-
+    } elseif (!($dobObj = DateTime::createFromFormat('Y-m-d', $date)) || $dobObj->format('Y-m-d') !== $date) {
+        echo "<script>
+                alert('Please enter a valid date of birth.');
+                window.history.back();
+            </script>";
+        exit();
+    } elseif ($date > date('Y-m-d')) {
+        echo "<script>
+                alert('Date of birth cannot be in the future.');
+                window.history.back();
+            </script>";
+        exit();
     } elseif (empty($phone)) {
-
         echo "<script>
                 alert('Please enter your phone number.');
                 window.history.back();
             </script>";
         exit();
-
     } elseif (!preg_match("/^[0-9]{10}$/", $phone)) {
-
         echo "<script>
                 alert('Phone number must contain exactly 10 digits.');
                 window.history.back();
             </script>";
         exit();
-
     } elseif (empty($gender)) {
-
         echo "<script>
                 alert('Please select your gender.');
                 window.history.back();
             </script>";
         exit();
-
     } elseif (empty($address)) {
-
         echo "<script>
                 alert('Please select your address.');
                 window.history.back();
@@ -132,34 +110,63 @@ $password = password_hash($password, PASSWORD_DEFAULT);
         exit();
     }
 
-    // Insert into database
-$sql = "INSERT INTO jobseeker
-(
-    Full_name,
-    email,
-    password,
-    phone,
-    address,
-    gender,
-    Resume,
-    Citizenship
-)
-VALUES
-(
-    '$fullname',
-    '$email',
-    '$password',
-    '$phone',
-    '$address',
-    '$gender',
-    '$resume',
-    '$citizenship'
-)";
+    // Check duplicate email or phone before sending OTP
+    $checkStmt = mysqli_prepare($conn, "SELECT email, phone FROM jobseeker WHERE email = ? OR phone = ?");
+    mysqli_stmt_bind_param($checkStmt, "ss", $email, $phone);
+    mysqli_stmt_execute($checkStmt);
+    $checkResult = mysqli_stmt_get_result($checkStmt);
 
-    if (mysqli_query($conn, $sql)) {
-        echo "<script>alert('Account created successfully!'); window.location.href = '../pages/loginseeker.php';</script>";
+    if ($checkResult && $existing = mysqli_fetch_assoc($checkResult)) {
+        mysqli_stmt_close($checkStmt);
+        if (strcasecmp($existing['email'], $email) === 0) {
+            echo "<script>alert('This email is already registered.'); window.history.back();</script>";
+        } else {
+            echo "<script>alert('This phone number is already registered.'); window.history.back();</script>";
+        }
+        exit();
+    }
+    mysqli_stmt_close($checkStmt);
+
+    // Hash password
+    $hashedPassword = password_hash($rawPassword, PASSWORD_DEFAULT);
+
+    // Generate 6-digit OTP
+    $otp = (string)random_int(100000, 999999);
+
+    // Store all signup data and OTP in session (insert into DB only after OTP verification)
+    $_SESSION['pending_signup'] = [
+        'type' => 'seeker',
+        'data' => [
+            'fullname' => $fullname,
+            'email' => $email,
+            'password' => $hashedPassword,
+            'date' => $date,
+            'phone' => $phone,
+            'gender' => $gender,
+            'address' => $address,
+            'resume' => $resume,
+            'citizenship' => $citizenship,
+        ],
+        'otp' => $otp,
+        'otp_expires' => time() + OTP_EXPIRY_SECONDS,
+        'otp_attempts' => 0,
+        'last_sent' => time(),
+    ];
+
+    // Send OTP via PHPMailer
+    $mailResult = sendOtpEmail($email, $fullname, $otp, 'seeker');
+
+    if ($mailResult['success']) {
+        header("Location: verify_otp.php");
+        exit();
     } else {
-        echo mysqli_error($conn);
+        unset($_SESSION['pending_signup']);
+        $safeError = json_encode("Failed to send OTP email. Please check your mail configuration (config/mail_config.php).\n\nError: " . $mailResult['error']);
+        echo "<script>
+                alert({$safeError});
+                window.history.back();
+            </script>";
+        exit();
     }
 }
 
@@ -188,7 +195,7 @@ VALUES
                 <label class="gap" for="Password">Password</label><input type="password" name="password" placeholder="Password" id="Password">
                 <div class="same-line">
                     <div class="date-phone"><label class="gap"> Date&nbspof&nbspBirth </label> <label class="gap" for="phone">Phone number</label><br></div>
-                    <input id="datee" type="date" name="date" placeholder="Select your date of Birth" id="">
+                    <input id="datee" type="date" name="date" max="<?php echo date('Y-m-d'); ?>" placeholder="Select your date of Birth" required>
                     <input type="tel" name="phone" placeholder="Enter your phone number" id="phone">
                 </div>
                 <label class="gap" for="">Gender</label>

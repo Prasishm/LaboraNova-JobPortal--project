@@ -1,48 +1,119 @@
 <?php
-
+session_start();
 include "../database/conn.php";
+require_once "../config/mailer.php";
 
 if (isset($_POST['submit'])) {
 
     // Company Name
-    $company_name = $_POST['company_name'];
+    $company_name = trim($_POST['company_name'] ?? '');
 
     // Email
-    $email = $_POST['mail'];
+    $email = trim($_POST['mail'] ?? '');
 
-    // Password
-    $password = password_hash($_POST['password'], PASSWORD_DEFAULT);
+    // Raw Password
+    $rawPassword = $_POST['password'] ?? '';
 
     // Phone Number
-    $phone = $_POST['phone'];
+    $phone = trim($_POST['phone'] ?? '');
 
-    // Insert into database
-    $sql = "INSERT INTO jobprovider
-    (
-        company_name,
-        email,
-        phone,
-        password
-    )
-    VALUES
-    (
-        '$company_name',
-        '$email',
-        '$phone',
-        '$password'
-    )";
-
-    if (mysqli_query($conn, $sql)) {
-
+    // Validation
+    if (empty($company_name)) {
         echo "<script>
-                alert('Company account created successfully!');
-                window.location.href = '../pages/logincompany.php';
+                alert('Please enter your company name.');
+                window.history.back();
             </script>";
+        exit();
+    } elseif (empty($email)) {
+        echo "<script>
+                alert('Please enter your company email.');
+                window.history.back();
+            </script>";
+        exit();
+    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        echo "<script>
+                alert('Please enter a valid email address.');
+                window.history.back();
+            </script>";
+        exit();
+    } elseif (empty($phone)) {
+        echo "<script>
+                alert('Please enter your phone number.');
+                window.history.back();
+            </script>";
+        exit();
+    } elseif (!preg_match("/^[0-9]{10}$/", $phone)) {
+        echo "<script>
+                alert('Phone number must contain exactly 10 digits.');
+                window.history.back();
+            </script>";
+        exit();
+    } elseif (empty($rawPassword)) {
+        echo "<script>
+                alert('Please enter your password.');
+                window.history.back();
+            </script>";
+        exit();
+    } elseif (strlen($rawPassword) < 6) {
+        echo "<script>
+                alert('Password must be at least 6 characters.');
+                window.history.back();
+            </script>";
+        exit();
+    }
 
+    // Check duplicate email or phone before sending OTP
+    $checkStmt = mysqli_prepare($conn, "SELECT email, phone FROM jobprovider WHERE email = ? OR phone = ?");
+    mysqli_stmt_bind_param($checkStmt, "ss", $email, $phone);
+    mysqli_stmt_execute($checkStmt);
+    $checkResult = mysqli_stmt_get_result($checkStmt);
+
+    if ($checkResult && $existing = mysqli_fetch_assoc($checkResult)) {
+        mysqli_stmt_close($checkStmt);
+        if (strcasecmp($existing['email'], $email) === 0) {
+            echo "<script>alert('This email is already registered.'); window.history.back();</script>";
+        } else {
+            echo "<script>alert('This phone number is already registered.'); window.history.back();</script>";
+        }
+        exit();
+    }
+    mysqli_stmt_close($checkStmt);
+
+    // Hash password
+    $hashedPassword = password_hash($rawPassword, PASSWORD_DEFAULT);
+
+    // Generate 6-digit OTP
+    $otp = (string)random_int(100000, 999999);
+
+    // Store all signup data and OTP in session (insert into DB only after OTP verification)
+    $_SESSION['pending_signup'] = [
+        'type' => 'company',
+        'data' => [
+            'company_name' => $company_name,
+            'email' => $email,
+            'phone' => $phone,
+            'password' => $hashedPassword,
+        ],
+        'otp' => $otp,
+        'otp_expires' => time() + OTP_EXPIRY_SECONDS,
+        'otp_attempts' => 0,
+        'last_sent' => time(),
+    ];
+
+    // Send OTP via PHPMailer
+    $mailResult = sendOtpEmail($email, $company_name, $otp, 'company');
+
+    if ($mailResult['success']) {
+        header("Location: verify_otp.php");
+        exit();
     } else {
-
-        echo mysqli_error($conn);
-
+        unset($_SESSION['pending_signup']);
+        $safeError = json_encode("Failed to send OTP email. Please check your mail configuration (config/mail_config.php).\n\nError: " . $mailResult['error']);
+        echo "<script>
+                alert({$safeError});
+                window.history.back();
+            </script>";
+        exit();
     }
 }
 
